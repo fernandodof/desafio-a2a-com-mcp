@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+from dataclasses import dataclass, field
 
 import uvicorn
 from a2a.helpers.proto_helpers import new_task_from_user_message
@@ -19,13 +20,15 @@ from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentProvider, AgentSkill, Part, TaskState
 from starlette.applications import Starlette
 
-from .cliente_mcp import URL_PADRAO, ClienteMcp, ErroMcp, texto_do_resultado
+from .cliente_mcp import URL_PADRAO, ClienteMcp, ErroMcp, pedido_de_entrada, texto_do_resultado
 
 log = logging.getLogger(__name__)
 HOST = "127.0.0.1"
 FORMATO = "reservar sala=<id> inicio=<iso8601> fim=<iso8601> responsavel=<nome>"
 # inicio e fim não têm espaços; o responsavel pode ter. Só a forma é conferida aqui.
 PEDIDO = re.compile(r"reservar sala=(\S+) inicio=(\S+) fim=(\S+) responsavel=(.+)", re.DOTALL)
+ESCOLHA = re.compile(r"escolha=(\S+)")
+RECUSAR = "recusar"
 
 
 def ler_porta(texto):
@@ -60,6 +63,19 @@ def criar_card(porta):
     )
 
 
+async def requer_escolha(up, alternativas, primeira=False):
+    """Pausa a Task com a única linha `alternativas: ...` em status.message.
+
+    O SDK só leva status.message ao histórico na transição seguinte: na primeira pausa a mesma mensagem
+    vai antes num WORKING, para o histórico já mostrar a linha (como em exemplos/wire/09). Nas escolhas
+    inválidas não repete, para não duplicar o histórico a cada tentativa.
+    """
+    mensagem = up.new_agent_message([Part(text="alternativas: " + ", ".join(alternativas))])
+    if primeira:
+        await up.update_status(TaskState.TASK_STATE_WORKING, mensagem)
+    await up.requires_input(mensagem)
+
+
 async def falhar(up, texto):
     """FAILED com a mensagem também no histórico: o SDK só move status.message para history quando chega outro estado."""
     mensagem = up.new_agent_message([Part(text=texto)])
@@ -67,9 +83,23 @@ async def falhar(up, texto):
     await up.failed(mensagem)
 
 
+@dataclass
+class Pausa:
+    """O que a Task pausada guarda para a continuação. `estado` é o requestState: opaco, só ecoado."""
+
+    chave: str
+    alternativas: list
+    argumentos: dict
+    traceparent: str | None
+    estado: str = field(repr=False)
+
+
 class ExecutorDeReservas(AgentExecutor):
     def __init__(self, cliente):
         self.cliente = cliente  # um por processo; o cache de tools é seguro entre threads
+        # shortcut: task_id -> Pausa em memória, sem expiração própria; Task pausada que nunca recebe continuação
+        # fica aqui até o restart (o MCP expira o requestState em 15 min). Trocar por disco/TTL se o agente for de longa duração.
+        self.pausas = {}
 
     async def execute(self, context, event_queue):
         up = TaskUpdater(event_queue, context.task_id, context.context_id)
@@ -78,12 +108,14 @@ class ExecutorDeReservas(AgentExecutor):
         except Exception:
             # O detalhe fica no log do agente; o cliente A2A recebe uma Task FAILED, sem o texto do erro.
             log.exception("erro inesperado na Task %s", context.task_id)
+            self.pausas.pop(context.task_id, None)
             await falhar(up, "Erro interno do agente.")
 
     async def _executar(self, context, event_queue, up):
-        if context.current_task is None:
-            # O SDK exige a Task na fila (estado SUBMITTED) antes de qualquer atualização.
-            await event_queue.enqueue_event(new_task_from_user_message(context.message))
+        if context.current_task is not None:
+            return await self._continuar(context, up)
+        # O SDK exige a Task na fila (estado SUBMITTED) antes de qualquer atualização.
+        await event_queue.enqueue_event(new_task_from_user_message(context.message))
         await up.start_work()
         achou = PEDIDO.fullmatch(context.get_user_input().strip())
         if not achou:
@@ -94,18 +126,57 @@ class ExecutorDeReservas(AgentExecutor):
             versao = await asyncio.to_thread(self.cliente.ler_versao_da_politica, tp)
             resultado = await asyncio.to_thread(self.cliente.chamar_tool, "reservar_sala", argumentos, traceparent=tp)
         except ErroMcp as e:
-            log.warning("falha ao falar com o servidor MCP na Task %s: %s", context.task_id, e)
-            # Sem código JSON-RPC é transporte ou resposta malformada: a URL interna e o erro do sistema ficam no log.
-            return await falhar(up, "Servidor MCP indisponível ou com resposta inválida." if e.code is None else f"Falha ao falar com o servidor MCP: {e}")
-        await self.interpretar(up, resultado, versao)
+            return await self._falha_mcp(up, e, context.task_id)
+        await self.interpretar(up, resultado, versao, argumentos, tp)
 
-    async def interpretar(self, up, resultado, versao):
-        """Único ponto onde o resultado do MCP vira estado da Task; a T7 acrescenta aqui o ramo input_required."""
+    async def _falha_mcp(self, up, e, task_id, continuacao=False):
+        # Na continuação o requestState está em jogo e um erro pode citá-lo: o texto do servidor não vai ao
+        # log nem ao cliente, só o código. Antes da pausa não há estado e o detalhe fica no log.
+        log.warning("falha ao falar com o servidor MCP na Task %s: %s", task_id, f"código {e.code}" if continuacao else e)
+        if e.code is None:  # transporte ou resposta malformada: a URL interna e o erro do sistema não saem do agente
+            return await falhar(up, "Servidor MCP indisponível ou com resposta inválida.")
+        await falhar(up, f"Falha ao falar com o servidor MCP (código {e.code}).")
+
+    async def _continuar(self, context, up):
+        task_id = context.task_id
+        pausa = self.pausas.get(task_id)
+        if pausa is None:
+            # Sem pausa guardada (restart com Task persistida, ou outra continuação já a levou): o MCP nem é chamado.
+            # O SDK serializa as mensagens de uma Task; se a outra continuação já a concluiu, este FAILED é descartado.
+            return await falhar(up, "Esta Task não está aguardando uma escolha: a pausa não está mais no agente. Envie um novo pedido.")
+        achou = ESCOLHA.fullmatch(context.get_user_input().strip())
+        escolha = achou[1] if achou else None
+        if escolha != RECUSAR and escolha not in pausa.alternativas:
+            # Escolha fora do que o servidor ofereceu: a pausa fica como está e nada vai ao MCP.
+            return await requer_escolha(up, pausa.alternativas)
+        del self.pausas[task_id]  # sem await desde o get: duas continuações da mesma Task não passam as duas
+        await up.start_work()
+        resposta = {"action": "decline"} if escolha == RECUSAR else {"action": "accept", "content": {"sala": escolha}}
+        tp = pausa.traceparent  # o trace da Task é o da mensagem que a abriu; o header da continuação é ignorado
+        try:
+            versao = await asyncio.to_thread(self.cliente.ler_versao_da_politica, tp)
+            resultado = await asyncio.to_thread(
+                self.cliente.chamar_tool, "reservar_sala", pausa.argumentos,
+                traceparent=tp, input_responses={pausa.chave: resposta}, request_state=pausa.estado)
+        except ErroMcp as e:
+            return await self._falha_mcp(up, e, task_id, continuacao=True)
+        if escolha == RECUSAR and not resultado.get("isError") and (resultado.get("structuredContent") or {}).get("reservado") is False:
+            return await up.cancel(up.new_agent_message([Part(text="Reserva recusada: nenhuma sala foi reservada.")]))
+        await self.interpretar(up, resultado, versao, pausa.argumentos, tp, continuacao=True)
+
+    async def interpretar(self, up, resultado, versao, argumentos, tp, continuacao=False):
+        """Único ponto onde o resultado do MCP vira estado da Task."""
         if resultado.get("isError"):
             return await falhar(up, texto_do_resultado(resultado))
         if resultado.get("resultType") == "input_required":
-            # shortcut: sem pausa, o conflito falha a Task; a T7 troca por TASK_STATE_INPUT_REQUIRED + requestState.
-            return await falhar(up, "Sala ocupada: a escolha de alternativa ainda não é suportada.")
+            if continuacao:
+                return await falhar(up, "O servidor MCP pediu outra escolha, que o agente não sabe responder.")
+            try:
+                chave, alternativas, requisicao = pedido_de_entrada(resultado)
+            except ErroMcp as e:
+                return await self._falha_mcp(up, e, up.task_id, continuacao=continuacao)
+            self.pausas[up.task_id] = Pausa(chave, alternativas, argumentos, tp, requisicao)
+            return await requer_escolha(up, alternativas, primeira=True)
         try:
             r = resultado["structuredContent"]
             reserva = {c: r[c] for c in ("reserva", "sala", "inicio", "fim", "responsavel")} | {"politica": versao}
@@ -115,7 +186,7 @@ class ExecutorDeReservas(AgentExecutor):
         await up.complete()
 
     async def cancel(self, context, event_queue):
-        # shortcut: CancelTask não é exigido; sem trabalho em voo para interromper. Tratar se a T7 precisar.
+        self.pausas.pop(context.task_id, None)
         await TaskUpdater(event_queue, context.task_id, context.context_id).cancel()
 
 
