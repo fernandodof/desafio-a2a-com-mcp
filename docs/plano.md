@@ -125,11 +125,21 @@ Spike com código descartável, fora do commit: um servidor MCP e um agente A2A 
 
 - Código em `servidor-mcp/servidor_mcp/` (`app.py`, `registro.py`, `config.py`, `main.py`); testes em `tests/`. Sobe com `uv run servidor-mcp` em `http://127.0.0.1:7301/mcp` (porta por `MCP_PORTA`).
 - O log do stderr é um middleware ASGI (`registro.py`), fora do SDK, para registrar também os requests que o SDK recusa antes de um handler. Formato: `[mcp] metodo=<m> id=<id> traceparent=<valor ou ->`.
-- `consultar_disponibilidade` e `reservar_sala` estão declaradas (para o `tools/list`) e levantam `NotImplementedError` até a T3.
 - Validador contra o servidor da T2: as verificações 1 a 8 passam; 9 a 20 falham, como esperado.
 - O log limpa o que vem do cliente: caracteres de controle viram `?`, cada campo é limitado a 200 caracteres e `traceparent` que não é texto vira `-`. Assim um request não forja linhas de log. Corpo acima de 4 MiB recebe 413, e cliente que desconecta no meio do corpo não chega ao SDK.
 - O servidor escuta só em `127.0.0.1`. O SDK recusa valores de `Host` que não sejam `127.0.0.1` ou `localhost` (proteção contra DNS rebinding, `421`); `localhost:7301` é aceito. Nos testes, o cliente usa `base_url="http://127.0.0.1:7301"`.
 - `MCP_PORTA` é validada (1 a 65535) e uma porta inválida para com mensagem clara. `DIR_DADOS` aponta para a pasta `dados/` quando o pacote é instalado fora do modo editável, em que a raiz do repositório não é achada; com `uv run` não é preciso.
+
+## Estado do servidor MCP (T3)
+
+- Regras puras em `servidor_mcp/dominio.py` (classe `Agenda`, sem SDK); as tools em `app.py` só traduzem. Salas e reservas iniciais vêm de `dados/` (leitura); reservas novas ficam em memória, com um lock no processo, e somem no restart. Nenhuma regra usa a data de hoje.
+- `consultar_disponibilidade` devolve `{sala, inicio, fim, livre, conflitos}`; `reservar_sala` devolve o formato de `exemplos/wire/02` (`reserva` = `res-NNNN`, o seguinte ao maior existente; `politica` lida da linha `versao:` de `dados/politica-de-uso.md`).
+- Erros de regra são devolvidos como `CallToolResult` com `isError: true` (não levantados): o SDK trocaria a mensagem por "Error executing tool <nome>" sem a causa.
+- Ordem das validações: sala inexistente, formato das datas, `fim > inicio`, janela 08:00 a 20:00 (-03:00, após converter os dois instantes; as duas pontas têm de caber no dia do início), duração de no máximo 2 h. A ordem vem do validador: o intervalo invertido 10:00-09:00 está dentro da janela (verificação 12), e 07:00-08:00 e 09:00-12:00 só violam uma regra cada (10 e 11).
+- Data sem fuso ou fora do ISO 8601: erro de execução `Data invalida: use ISO 8601 com fuso, como ...`, nunca traceback. Vale também para anos extremos (`0001`, `9999`), cuja conversão de fuso estoura.
+- `responsavel` vazio ou com mais de 100 caracteres: `Responsavel invalido: informe o nome de quem reserva, com ate 100 caracteres` (texto nosso; o enunciado não fixa mensagem para este caso).
+- Conflito em `reservar_sala` é provisório: devolve `isError` com `Conflito de horario: ...` e não cria a reserva. A T4 troca por `input_required`. `Agenda.alternativas` (até 3 salas livres de capacidade igual ou maior, por capacidade e depois `id`) já existe e é testada, mas ainda não é chamada pela tool.
+- Validador: as verificações 1 a 12 passam.
 
 ## Decisões em aberto
 
