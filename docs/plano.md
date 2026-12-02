@@ -82,7 +82,45 @@ fcd5733d44f174ddb467d323b315adbbdbb22c24b032f358591c2b72399853d9  exemplos/wire/
 - Antes de cada push, conferir que o valor de `REQUEST_STATE_SECRET` do `.env` não aparece em nenhum commit.
 - Push e merge só quando o dono do repositório pedir.
 
+## Resultado do spike (T1)
+
+Spike com código descartável, fora do commit: um servidor MCP e um agente A2A mínimos, exercitados com `curl` e `httpx` contra o contrato de `exemplos/wire/`. O validador completo não foi rodado, porque as implementações eram parciais.
+
+### Decisões
+
+- **Linguagem:** Python, gerenciado por uv, com `requires-python = ">=3.12"` (o `python3` da máquina é 3.15; o uv fixa o 3.12 do projeto).
+- **Servidor MCP:** `mcp==2.3.0`, `MCPServer` com Streamable HTTP. Alinhado à revisão `2026-07-28`; sem handshake, cada request é um POST com `_meta`.
+- **Agente A2A:** `a2a-sdk==1.4.0` (extra `http-server`, que traz o `starlette`), com `uvicorn`. JSON-RPC por `create_jsonrpc_routes` e card por `create_agent_card_routes`. O card sai na forma da v1.0 (`supportedInterfaces`, `protocolBinding`, `protocolVersion`).
+- **Cliente MCP do agente:** `httpx` direto, em JSON-RPC. Controla `_meta`, headers, id e `traceparent`, e enxerga o `input_required` cru. O cliente do SDK também permite isso (`session.call_tool(..., allow_input_required=True)`), mas o padrão dele (`Client`) resolve a elicitation sozinho, que é o que o desafio proíbe.
+- **Versões:** todas travadas por igualdade no `pyproject.toml` e no `uv.lock` (T2).
+
+### O que o SDK `mcp` 2.3.0 entrega
+
+- **Rejeição de `_meta`:** sem `protocolVersion` ou sem `clientCapabilities`, o SDK responde `-32602` com HTTP 400, sem código nosso.
+- **`requestState`:** `RequestStateSecurity(keys=[segredo], ttl=...)` sela com AES-256-GCM (cifra, então o conteúdo não é legível). Exige chave com 32 bytes ou mais e recusa chave menor. Sem `keys=`, usa uma chave efêmera do processo, que **não** sobrevive a um restart: é obrigatório passar `REQUEST_STATE_SECRET`. O `MCPServer` precisa de `name` quando a política é fornecida.
+- **O selo vale também para:** expiração (`ttl`), método, nome da tool e digest dos `arguments`, e audiência (nome do servidor). Adulterar um caractere, mudar os argumentos ou trocar de pedido dá `-32602 "Invalid or expired requestState"`. Verificado.
+- **Reinício:** o mesmo `requestState`, apresentado a um processo novo com a mesma chave, conclui a reserva. Verificado.
+- **Fluxo escolhido para o MRTR:** a tool devolve `InputRequiredResult` à mão e lê `ctx.input_responses` e `ctx.request_state` no retry. O `requestState` interno é um JSON com o pedido e as alternativas, e o SDK o sela. O handler precisa validar o JSON que recebe de volta (um estado válido de outro formato passa pelo selo) e responder `-32602` se faltar campo.
+- **Por que não `Resolve`/`Elicit`:** a resposta fica igual à de `exemplos/wire/03`, mas `decline` e `cancel` viram `isError: true` ("elicitation was decline"), contra o enunciado. Com o fluxo à mão, `decline` e `cancel` concluem com `reservado: false`, sem `isError`. Verificado.
+- **`-32021`:** `raise MCPError(code=MISSING_REQUIRED_CLIENT_CAPABILITY, message=..., data={"requiredCapabilities": {"elicitation": {"form": {}}}})` sai com HTTP 400. Verificado. A checagem é nossa, antes de montar o `input_required`: `ctx.client_capabilities.elicitation.form`.
+- **Outros comportamentos verificados:** tool inexistente vira `isError: true` (aceito pelo enunciado); URI inexistente em `resources/read` dá `-32602`; o resource sai com `text/markdown`. Uma exceção na tool vira `isError` com "Error executing tool ..." e a causa só no log do servidor.
+- **O que não foi exercitado:** `outputSchema` e `structuredContent` de `listar_salas`, o log no stderr, os headers `Mcp-Method` e `Mcp-Name` recusados com `-32020`. Ficam para a T2.
+
+### O que o SDK `a2a-sdk` 1.4.0 entrega
+
+- **Card e rotas:** o card sai na forma de `exemplos/wire/07`. `SendMessage` e `GetTask` respondem no binding JSON-RPC. `GetTask` devolve a Task em `result` e não em `result.task`; o validador aceita as duas formas.
+- **Estado terminal:** `SendMessage` em Task `COMPLETED` é recusado pelo próprio SDK (`-32004`). O `TaskUpdater` tem `submit`, `start_work`, `requires_input`, `complete`, `failed` e `cancel`.
+- **Pausa e retomada:** `requires_input(mensagem)` deixa a Task em `TASK_STATE_INPUT_REQUIRED` com a mensagem; um `SendMessage` com `taskId` chama o `execute()` de novo, com `context.current_task` preenchido. Verificado.
+- **`traceparent`:** o header chega em `context.call_context.state["headers"]`.
+- **Armadilha 1:** o SDK trata a ausência do header `A2A-Version` como versão 0.3 e recusa a chamada (`-32009`). O validador não envia esse header. Solução: um middleware ASGI que acrescenta `A2A-Version: 1.0` quando falta.
+- **Armadilha 2:** na primeira mensagem o executor precisa enfileirar a Task antes de qualquer atualização de status (`new_task_from_user_message` em `a2a.helpers.proto_helpers`), senão o SDK responde `-32006`.
+- **Estado do `requestState`:** o SDK não tem lugar para ele. O agente o guarda por `task_id` em estrutura própria (T7).
+
+### Limitações e riscos que continuam
+
+- O validador ainda não foi rodado contra nada. O primeiro resultado real vem na T2.
+- A dependência é de versões novas (`mcp` 2.x e `a2a-sdk` 1.x): qualquer atualização muda o comportamento. Por isso as versões ficam travadas.
+
 ## Decisões em aberto
 
-- Linguagem do servidor e do agente, e biblioteca A2A: decididas na T1 e registradas aqui.
-- Onde as Tasks do agente ficam (memória do processo ou disco) e por quanto tempo: decidido na T7. O enunciado só exige que o `requestState` do servidor sobreviva a um restart.
+- Onde as Tasks do agente ficam (memória do processo ou disco) e por quanto tempo: decidido na T7. O enunciado só exige que o `requestState` do servidor sobreviva a um restart. Com `InMemoryTaskStore`, as Tasks se perdem no restart do agente; o validador não cobra isso.
