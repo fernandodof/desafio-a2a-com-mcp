@@ -1,6 +1,6 @@
 # Plano de execução
 
-Enunciado original: [enunciado.md](enunciado.md). O `README.md` da raiz é o do starter até a T8, quando é substituído pela documentação da entrega.
+Enunciado original: [enunciado.md](enunciado.md). O `README.md` da raiz é a documentação da entrega; os critérios de aceite estão em [checklist.md](checklist.md).
 
 Cada tarefa tem uma issue no GitHub, é feita uma de cada vez, em uma branch própria, e entra na `main` por PR.
 
@@ -55,7 +55,7 @@ Os 11 pares de `exemplos/wire/` são o contrato exato: 01 a 06 e 11 são MCP; 07
 
 ## Arquivos que não podem mudar
 
-SHA-256 do estado atual do starter (idêntico ao `upstream/main` em 2026-12-02). A T8 transforma isto em teste.
+SHA-256 do estado atual do starter (idêntico ao `upstream/main` em 2026-12-02). `tests/test_entrega.py` confere estes valores.
 
 ```text
 3eea3712ec8a8ba42c90ed5bf3092e64020775e71e96f2a44f55e3a89d68eb08  dados/politica-de-uso.md
@@ -212,6 +212,16 @@ A ponte: o `input_required` do servidor MCP vira `TASK_STATE_INPUT_REQUIRED` e a
 - **Limites conhecidos** (`shortcut:`): `CancelTask` durante uma continuação em voo cancela a Task, mas o retry ao MCP já saiu e a sala é reservada; o SDK não interrompe o HTTP em voo. Se o MCP cair entre a pausa e a continuação, a pausa já foi apagada e a Task vai a `FAILED`: o cliente perde a escolha, embora o `requestState` ainda valesse por até 15 min.
 - **Mapa do validador:** 27 (pausa `INPUT_REQUIRED`), 28 (linha `alternativas:`), 29 (escolha fora do enum mantém a pausa), 30 (continuação conclui na sala escolhida), 32 (recusa vira `CANCELED`), 33 (duas Tasks pausadas, cada uma com o seu `requestState`), 34 (nenhuma resposta A2A com o `requestState`), 36 (mesma pausa, mesma mensagem). 31 e 35 são da T6. Resultado: 36 de 36.
 
+## Estado da entrega (T8)
+
+- **README:** substitui o do starter, com as quatro seções do enunciado (Como rodar, Onde a ponte acontece, Decisões técnicas, Saída do validador). A saída do validador é a de uma execução real (36 PASS, saída 0) contra processos recém-iniciados.
+- **`docs/checklist.md`:** todos os critérios de aceite com a evidência, mais o fluxo do avaliador (13 passos) com o resultado de cada um. Ficam `[ ]` só os itens que dependem do clone do fork e do merge na `main`, com a nota "após o merge": o dono os fecha.
+- **`tests/test_entrega.py`:** SHA-256 e lista de arquivos de `dados/`, `validador/` e `exemplos/`; estrutura; dependências por `==` e consistentes com o `uv.lock`; nenhum SDK de LLM; `.env` fora do Git e `.env.example` só com nomes; nenhuma sequência de 64 hex fora dos hashes conhecidos e o segredo local ausente dos arquivos versionados; segredo só do ambiente; seções, comandos, caminhos e identificadores do README; saída do validador com 36 PASS; checklist sem `[ ]` pendente (exceto "após o merge").
+- **Verificação:** cópia limpa seguindo só o README (36 de 36, saída 0), fluxo do avaliador à mão (13 passos OK) e quebras propositais do teste de entrega, todas detectadas.
+- **Fora do repositório:** push, merge e o clone do fork na `main` são do dono.
+
 ## Decisões em aberto
 
 - ~~Onde as Tasks do agente ficam~~ (decidido na T7): memória do processo, tanto o `InMemoryTaskStore` do SDK quanto o dict `pausas` do executor; apagadas ao fim da Task, sem expiração própria. O enunciado só exige que o `requestState` do servidor sobreviva a um restart, e ele sobrevive; as Tasks do agente não (o validador não cobra). Ver "Estado do agente (T7)".
+
+Nenhuma pendente. As limitações conhecidas (T7) estão documentadas no README, em Decisões técnicas.
