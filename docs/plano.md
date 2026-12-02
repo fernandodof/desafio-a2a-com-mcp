@@ -41,7 +41,7 @@ Ordem: T0 → T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8. O script de a
 | 9 a 12 | Sala inexistente, janela, duração e intervalo invertido, com a mensagem exata | T3 |
 | 13 e 14 | Conflito devolve `input_required`; elicitation em form mode com as alternativas na ordem certa | T4 |
 | 15 | Sem a capability de elicitation: `-32021`, HTTP 400, `requiredCapabilities` | T4 |
-| 16 a 19 | Retry conclui; `requestState` adulterado: `-32602`; `requestState` apresentado em outra tool é rejeitado (o validador chama a 18 assim; o enunciado também pede que argumentos adulterados no retry não tomem efeito); recusa sem `isError` | T4 |
+| 16 a 19 | Retry conclui; `requestState` adulterado: `-32602`; argumentos adulterados no retry não tomam efeito (o selo do SDK os rejeita, e também o estado de outra tool); recusa sem `isError` | T4 |
 | 20 | Conflito sem alternativa: `isError` com `Sem alternativas disponiveis no intervalo` | T4 |
 | 21 a 23 | Card no well-known, interface JSON-RPC com `1.0`, skill `reservar-sala` | T6 |
 | 24 a 26 | `SendMessage` livre conclui; artifact `reserva` com `politica`; `GetTask` | T6 |
@@ -138,8 +138,19 @@ Spike com código descartável, fora do commit: um servidor MCP e um agente A2A 
 - Ordem das validações: sala inexistente, formato das datas, `fim > inicio`, janela 08:00 a 20:00 (-03:00, após converter os dois instantes; as duas pontas têm de caber no dia do início), duração de no máximo 2 h. A ordem vem do validador: o intervalo invertido 10:00-09:00 está dentro da janela (verificação 12), e 07:00-08:00 e 09:00-12:00 só violam uma regra cada (10 e 11).
 - Data sem fuso ou fora do ISO 8601: erro de execução `Data invalida: use ISO 8601 com fuso, como ...`, nunca traceback. Vale também para anos extremos (`0001`, `9999`), cuja conversão de fuso estoura.
 - `responsavel` vazio ou com mais de 100 caracteres: `Responsavel invalido: informe o nome de quem reserva, com ate 100 caracteres` (texto nosso; o enunciado não fixa mensagem para este caso).
-- Conflito em `reservar_sala` é provisório: devolve `isError` com `Conflito de horario: ...` e não cria a reserva. A T4 troca por `input_required`. `Agenda.alternativas` (até 3 salas livres de capacidade igual ou maior, por capacidade e depois `id`) já existe e é testada, mas ainda não é chamada pela tool.
+- `Agenda.alternativas` (até 3 salas livres de capacidade igual ou maior, por capacidade e depois `id`) é usada pela T4. `Agenda.reservar` levanta `ConflitoDeHorario` (subclasse de `ErroDeRegra`) em conflito.
 - Validador: as verificações 1 a 12 passam.
+
+## Estado do servidor MCP (T4)
+
+- **Fluxo:** `reservar_sala` em conflito calcula as alternativas e devolve `InputRequiredResult` à mão: uma entrada `escolha_de_sala` (`elicitation/create`, form, `requestedSchema` com `sala` string restrita por `enum` às alternativas, na ordem de `Agenda.alternativas`) e um `requestState` JSON `{sala, inicio, fim, responsavel, alternativas}`, que o SDK sela (AES-256-GCM). Nada fica em memória entre a pausa e o retry. No retry (`ctx.request_state` presente) tudo vem do estado selado; os `arguments` do retry são ignorados (o SDK ainda rejeita, com `-32602`, argumentos diferentes dos selados).
+- **Segredo:** `REQUEST_STATE_SECRET`, lido do ambiente em `criar_app()` (ou passado como parâmetro a `criar_app(segredo)` / `criar_servidor(segredo)`, para os testes). É usado como texto, sem decodificar hex (o SDK deriva a chave com HKDF), e exige 32 bytes ou mais em UTF-8: o `secrets.token_hex(32)` do README tem 64 caracteres. Ausente ou curto: `SystemExit` com mensagem em português e o servidor não sobe; a mensagem nunca traz o valor. Só o tamanho é conferido, não a aleatoriedade (`shortcut` em `config.ler_segredo`). Com a mesma chave, o estado selado antes de um restart vale depois (verificado contra o processo real); outra chave dá `-32602`.
+- **TTL:** 900 s (15 min, dentro dos 5 a 30 do enunciado). Expirado: `-32602`.
+- **Ordem das checagens no pedido inicial:** regras (sala, datas, janela, duração) como na T3; conflito; alternativas. Sem alternativa: `isError` com `Sem alternativas disponiveis no intervalo`, mesmo que o cliente não declare elicitation (não há o que elicitar). Com alternativas e sem `elicitation.form` declarado: `-32021` com `data.requiredCapabilities`, HTTP 400. Só então sai o `input_required`.
+- **Retry, decisões:** `requestState` adulterado, expirado, de outra tool ou de outro pedido: `-32602` (SDK). Estado selado válido mas de outro formato: `-32602` (o handler valida o JSON). `inputResponses` ausente, sem a chave `escolha_de_sala` ou sem uma resposta de elicitation: `-32602` com mensagem citando a chave. `accept` com `sala` fora das alternativas seladas ou ausente: erro de execução (`isError`) `Escolha invalida: escolha uma destas salas: ...`, sem reserva; o estado continua válido até expirar. Sala escolhida ocupada durante a pausa: `isError` `Conflito de horario: ...`, sem nova rodada. `decline` e `cancel`: `complete`, sem `isError`, no formato de `exemplos/wire/11` (`reservado: false`, `motivo` `recusado` ou `cancelado`), sem reserva.
+- **Replay:** o servidor não guarda nada entre a pausa e o retry, então não impõe uso único do `requestState`: ele vale até expirar e pode ser reapresentado. O conflito de horário limita o dano (repetir a mesma sala dá `Conflito de horario`, pois a sala já é do primeiro retry); escolher outra alternativa do mesmo estado cria outra reserva. O enunciado não exige uso único, e o agente da T5/T7 não repete o estado.
+- **Testes:** `tests/test_mrtr.py`; a expiração usa um relógio forçado (`request_state.time` trocado por `monkeypatch`).
+- Validador: as verificações 1 a 20 passam.
 
 ## Decisões em aberto
 

@@ -7,6 +7,7 @@ from servidor_mcp.app import criar_servidor
 from servidor_mcp.registro import RegistroDeRequests
 
 PROTOCOLO = "2026-07-28"
+SEGREDO = "segredo-de-teste-" + "x" * 32  # só para os testes; o real vem do ambiente
 CAPACIDADES = {"elicitation": {"form": {}}}
 
 
@@ -17,7 +18,7 @@ def saida():
 
 @pytest.fixture
 def cliente(saida):
-    app = RegistroDeRequests(criar_servidor().streamable_http_app(), saida=saida)
+    app = RegistroDeRequests(criar_servidor(SEGREDO).streamable_http_app(), saida=saida)
     with TestClient(app, base_url="http://127.0.0.1:7301") as novo:
         yield novo
 

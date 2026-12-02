@@ -155,7 +155,7 @@ def test_http_reserva_livre(cliente):
     assert json.loads(r["content"][0]["text"]) == r["structuredContent"]
 
 
-def test_http_consulta_ve_reserva_nova_e_conflito_nao_reserva(cliente):
+def test_http_consulta_ve_reserva_nova_e_conflito_nao_a_altera(cliente):
     args = dict(sala="sala-aquario", inicio=h("09:00"), fim=h("10:00"))
     tool(cliente, "reservar_sala", responsavel="Doc", **args)
     c = tool(cliente, "consultar_disponibilidade", **args)
@@ -163,7 +163,7 @@ def test_http_consulta_ve_reserva_nova_e_conflito_nao_reserva(cliente):
     assert c["structuredContent"]["conflitos"][0]["id"] == "res-0003"
     assert json.loads(c["content"][0]["text"]) == c["structuredContent"]
     r = tool(cliente, "reservar_sala", responsavel="Marty", **args)
-    assert r["isError"] is True and r["content"][0]["text"].startswith("Conflito de horario")
+    assert r["resultType"] == "input_required"  # o fluxo do conflito está em test_mrtr.py
     assert tool(cliente, "consultar_disponibilidade", **args)["structuredContent"]["conflitos"] == c["structuredContent"]["conflitos"]
 
 
