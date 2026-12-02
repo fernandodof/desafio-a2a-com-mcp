@@ -101,7 +101,7 @@ def test_reserva_livre_conclui_com_artifact_e_aparece_no_servidor(agente, servid
     assert re.fullmatch(r"res-\d+", r["reserva"]) and list(r) == ["reserva", "sala", "inicio", "fim", "responsavel", "politica"]
     # a reserva existe no servidor: pedir de novo o mesmo intervalo conflita
     t2 = tarefa(enviar(agente, pedido("sala-porao", quem="Outro")))
-    assert t2["status"]["state"] == FALHOU and "ocupada" in mensagem_de(t2)
+    assert t2["status"]["state"] == "TASK_STATE_INPUT_REQUIRED" and mensagem_de(t2).startswith("alternativas: ")
 
 
 def test_get_task_e_passagem_por_submitted_e_working(agente):
@@ -185,13 +185,6 @@ def test_servidor_mcp_fora_do_ar_falha_sem_traceback():
         assert t["status"]["state"] == FALHOU
         assert msg == "Servidor MCP indisponível ou com resposta inválida."
         assert str(porta_morta) not in msg and "127.0.0.1" not in msg and "Errno" not in msg
-
-
-def test_conflito_provisorio_falha_com_mensagem_clara(agente):
-    enviar(agente, pedido("sala-garagem", "14:00", "15:00", dia=12))
-    t = tarefa(enviar(agente, pedido("sala-garagem", "14:00", "15:00", "Biff", dia=12)))
-    assert t["status"]["state"] == FALHOU and "ainda não é suportada" in mensagem_de(t)
-    assert "requestState" not in json.dumps(t)
 
 
 def test_deterministico(agente):
