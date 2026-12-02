@@ -41,7 +41,7 @@ Ordem: T0 → T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8. O script de a
 | 9 a 12 | Sala inexistente, janela, duração e intervalo invertido, com a mensagem exata | T3 |
 | 13 e 14 | Conflito devolve `input_required`; elicitation em form mode com as alternativas na ordem certa | T4 |
 | 15 | Sem a capability de elicitation: `-32021`, HTTP 400, `requiredCapabilities` | T4 |
-| 16 a 19 | Retry conclui; `requestState` adulterado: `-32602`; argumentos adulterados sem efeito; recusa sem `isError` | T4 |
+| 16 a 19 | Retry conclui; `requestState` adulterado: `-32602`; `requestState` apresentado em outra tool é rejeitado (o validador chama a 18 assim; o enunciado também pede que argumentos adulterados no retry não tomem efeito); recusa sem `isError` | T4 |
 | 20 | Conflito sem alternativa: `isError` com `Sem alternativas disponiveis no intervalo` | T4 |
 | 21 a 23 | Card no well-known, interface JSON-RPC com `1.0`, skill `reservar-sala` | T6 |
 | 24 a 26 | `SendMessage` livre conclui; artifact `reserva` com `politica`; `GetTask` | T6 |
@@ -120,6 +120,14 @@ Spike com código descartável, fora do commit: um servidor MCP e um agente A2A 
 
 - O validador ainda não foi rodado contra nada. O primeiro resultado real vem na T2.
 - A dependência é de versões novas (`mcp` 2.x e `a2a-sdk` 1.x): qualquer atualização muda o comportamento. Por isso as versões ficam travadas.
+
+## Estado do servidor MCP (T2)
+
+- Código em `servidor-mcp/servidor_mcp/` (`app.py`, `registro.py`, `config.py`, `main.py`); testes em `tests/`. Sobe com `uv run servidor-mcp` em `http://127.0.0.1:7301/mcp` (porta por `MCP_PORTA`).
+- O log do stderr é um middleware ASGI (`registro.py`), fora do SDK, para registrar também os requests que o SDK recusa antes de um handler. Formato: `[mcp] metodo=<m> id=<id> traceparent=<valor ou ->`.
+- `consultar_disponibilidade` e `reservar_sala` estão declaradas (para o `tools/list`) e levantam `NotImplementedError` até a T3.
+- Validador contra o servidor da T2: as verificações 1 a 8 passam; 9 a 20 falham, como esperado.
+- Nos testes, o cliente usa `base_url="http://127.0.0.1:7301"`: o SDK recusa outros valores de `Host` (proteção contra DNS rebinding).
 
 ## Decisões em aberto
 
