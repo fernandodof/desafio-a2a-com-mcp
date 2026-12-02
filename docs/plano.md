@@ -152,6 +152,26 @@ Spike com código descartável, fora do commit: um servidor MCP e um agente A2A 
 - **Testes:** `tests/test_mrtr.py`; a expiração usa um relógio forçado (`request_state.time` trocado por `monkeypatch`).
 - Validador: as verificações 1 a 20 passam.
 
+## Estado do agente (T5)
+
+Só o cliente MCP, sem A2A (T6 e T7).
+
+- **Estrutura:** `agente/agente_salas/cliente_mcp.py` (cliente) e `cli.py` (`agente-cli`). O pacote não importa nada de `servidor_mcp`: fala com o servidor por HTTP. Os testes (`tests/test_cliente_mcp.py`) sobem o servidor real com `uvicorn` numa thread e porta livre, e conferem o que ele recebeu (log e um ASGI que grava headers e corpo).
+- **API:** `ClienteMcp(url)` (padrão `http://127.0.0.1:7301/mcp`; o CLI lê `MCP_URL`), síncrono (`httpx.Client`; a T6 pode chamar com `asyncio.to_thread`).
+  - `ler_versao_da_politica(traceparent=None)`: `resources/read` de `politica://uso`, versão da primeira linha (`versao: 2026-11-01` vira `2026-11-01`).
+  - `chamar_tool(nome, argumentos, *, traceparent=None, input_responses=None, request_state=None)`: devolve o `result` cru, com `resultType`.
+  - `pedido_de_entrada(resultado)`: de um `input_required`, `(chave, alternativas do enum, requestState)`; o estado só é repassado. `texto_do_resultado(resultado)`: texto exato do conteúdo (a mensagem quando `isError`).
+- **Cada request é autocontido:** `_meta` com `protocolVersion`, `clientInfo` e `clientCapabilities` `{"elicitation": {"form": {}}}`; headers `MCP-Protocol-Version`, `Mcp-Method` e `Mcp-Name` (tool ou URI). Nada vem de request anterior.
+- **Descoberta e cache:** o primeiro `chamar_tool` do objeto faz `tools/list` e guarda os nomes; os seguintes não repetem, e um objeto novo descobre de novo. Tool que não está na lista: `ToolInexistente`, sem `tools/call`. `shortcut: ignora paginação (nextCursor) do tools/list, tratar se o servidor passar de uma página.` No CLI a ordem é `resources/read`, `tools/list`, `tools/call`.
+- **Ids:** cada request leva `id` aleatório novo (`secrets.token_hex(8)`), inclusive o retry. O retry repete os `arguments` e ecoa o `requestState` sem abrir; a chave de `inputResponses` é a recebida.
+- **traceparent:** o chamador passa o recebido (`00-<32 hex>-<16 hex>-<flags>`, hex minúsculo). Todo request da operação leva o mesmo trace-id, com span-id novo e as mesmas flags. Ausente ou malformado: o campo não vai e a chamada segue (não derruba).
+- **Erros:** resposta JSON-RPC com `error` vira `ErroMcp` (`code`, `message`, `data`, `status` HTTP). Servidor inacessível ou resposta que não é JSON-RPC: `ErroMcp` com `code=None`. `isError: true` não é exceção: o resultado volta com a mensagem acessível por `texto_do_resultado` (a T6 a usa para pôr a Task em FAILED).
+- **Elicitation:** nenhum callback; quem chama decide a resposta. Não usa o `Client` do SDK.
+- **CLI:** `uv run agente-cli reservar sala=<id> inicio=<iso> fim=<iso> responsavel=<nome> [--escolha <id|recusar>] [--traceparent <valor>]`. Em conflito, sem `--escolha`, lista as alternativas e pergunta no terminal. Resultado em JSON no stdout; falha (erro JSON-RPC, `isError`, servidor fora do ar) vai ao stderr como `Erro: ...` com saída 1; uso errado sai 2.
+- **Respostas fora do formato:** `result` ausente, `error` que não é objeto, política vazia, `tools/list` ou `input_required` sem os campos esperados viram `ErroMcp` com "Resposta MCP malformada", nunca `KeyError`/`IndexError` (o CLI sai 1 sem traceback). O `requestState` segue intacto, inclusive com espaços nas pontas (testado).
+- **Trace:** `traceparent` com trace-id zerado é descartado como o malformado (regra do W3C); as flags recebidas (`00` ou `01`) são mantidas no filho.
+- **Concorrência:** o cache de tools tem um `threading.Lock`, então várias Tasks em `asyncio.to_thread` descobrem uma vez só (testado com 16 threads e 30 chamadas). O `httpx.Client` e os ids aleatórios são seguros entre threads.
+
 ## Decisões em aberto
 
 - Onde as Tasks do agente ficam (memória do processo ou disco) e por quanto tempo: decidido na T7. O enunciado só exige que o `requestState` do servidor sobreviva a um restart. Com `InMemoryTaskStore`, as Tasks se perdem no restart do agente; o validador não cobra isso.
