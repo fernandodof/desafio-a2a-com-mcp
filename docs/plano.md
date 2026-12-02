@@ -1,0 +1,88 @@
+# Plano de execução
+
+Enunciado original: [enunciado.md](enunciado.md). O `README.md` da raiz é o do starter até a T8, quando é substituído pela documentação da entrega.
+
+Cada tarefa tem uma issue no GitHub, é feita uma de cada vez, em uma branch própria, e entra na `main` por PR.
+
+## O que o desafio exige, em uma página
+
+- Dois processos separados: servidor MCP (`7301`, `/mcp`, Streamable HTTP) e agente (`7300`, `/a2a`, card em `/.well-known/agent-card.json`). O agente fala com o servidor por HTTP.
+- Sem LLM no caminho de execução; o agente é determinístico. O agente não tem regra de negócio de sala: conflito, política e alternativas são do servidor.
+- Nada de sessão: cada request MCP leva `protocolVersion` e `clientCapabilities` no `_meta`; nada se infere de request anterior.
+- MRTR: conflito vira `input_required` (elicitation em form mode) com `requestState` selado (HMAC ou AEAD, expira entre 5 e 30 minutos, chave em `REQUEST_STATE_SECRET` com 32 bytes ou mais). O servidor não guarda nada entre a pausa e o retry; o retry vale depois de reiniciar o processo.
+- A ponte: `input_required` vira `TASK_STATE_INPUT_REQUIRED` com a linha `alternativas: <ids>`; o `requestState` fica no agente, ligado à Task, e nunca aparece ao cliente A2A; a continuação repete o `tools/call` com id de JSON-RPC novo.
+- Proibido alterar `dados/`, `validador/` e `exemplos/`. Toda a entrega na `main` do fork.
+
+## Tarefas
+
+| # | Tarefa | Entrega | Verificações do validador |
+|---|---|---|---|
+| T0 | Preparação | Clone, enunciado, plano, `.env.example`, hashes dos arquivos intocáveis | nenhuma |
+| T1 | Spike de risco dos SDKs | Linguagem, MRTR, `requestState`, biblioteca A2A; código descartável, fora do commit | nenhuma |
+| T2 | Servidor MCP base | Porta 7301, rejeições de `_meta`, `listar_salas`, resource, log no stderr | 1 a 8 |
+| T3 | Regras das salas e reserva | Política, alternativas, `consultar_disponibilidade`, `reservar_sala` sem MRTR | 9 a 12 |
+| T4 | MRTR | `input_required`, `requestState` selado, `-32021`, recusa, reinício | 13 a 20 |
+| T5 | Agente como cliente MCP | Descoberta, `_meta`, headers, `input_required` cru, id novo, `traceparent` | pelo log do servidor |
+| T6 | Agente como servidor A2A | Card, `SendMessage`, `GetTask`, Task, estado terminal, `FAILED` | 21 a 26, 31, 35 |
+| T7 | A ponte | Pausa, `requestState` por Task, continuação, recusa, duas Tasks | 27 a 30, 32 a 34, 36 |
+| T8 | Entrega | README, clone limpo, checklist, push | 1 a 36 |
+
+Ordem: T0 → T1 → T2 → T3 → T4 → T5 → T6 → T7 → T8. O script de apoio (`scripts/`) cresce a cada tarefa.
+
+## O validador, verificação por verificação
+
+`python3 validador/validar.py --agente http://localhost:7300 --mcp http://localhost:7301`. As 20 primeiras falam HTTP direto com o servidor MCP; as 16 seguintes falam A2A com o agente. Rode sempre com os dois processos recém-iniciados: as reservas de uma execução mudam o resultado da seguinte. O validador imprime o trace-id que usa no `traceparent`; ele precisa aparecer no stderr do servidor MCP.
+
+| Verificações | O que cobrem | Tarefa |
+|---|---|---|
+| 1 a 3 | `tools/list` com as três tools; `inputSchema` válido; `listar_salas` com `structuredContent` e texto iguais | T2 |
+| 4 e 5 | `_meta` sem `protocolVersion` ou sem `clientCapabilities`: `-32602` e HTTP 400 | T2 |
+| 6 a 8 | Tool inexistente recusada; resource da política; URI inexistente: `-32602` | T2 |
+| 9 a 12 | Sala inexistente, janela, duração e intervalo invertido, com a mensagem exata | T3 |
+| 13 e 14 | Conflito devolve `input_required`; elicitation em form mode com as alternativas na ordem certa | T4 |
+| 15 | Sem a capability de elicitation: `-32021`, HTTP 400, `requiredCapabilities` | T4 |
+| 16 a 19 | Retry conclui; `requestState` adulterado: `-32602`; argumentos adulterados sem efeito; recusa sem `isError` | T4 |
+| 20 | Conflito sem alternativa: `isError` com `Sem alternativas disponiveis no intervalo` | T4 |
+| 21 a 23 | Card no well-known, interface JSON-RPC com `1.0`, skill `reservar-sala` | T6 |
+| 24 a 26 | `SendMessage` livre conclui; artifact `reserva` com `politica`; `GetTask` | T6 |
+| 27 a 30 | Sala ocupada pausa; lista de alternativas; escolha fora do `enum`; continuação conclui | T7 |
+| 31 | `SendMessage` em Task terminal é recusado | T6 |
+| 32 a 34 | Recusa cancela; duas Tasks pausadas; nenhuma resposta A2A carrega o `requestState` | T7 |
+| 35 | Sala inexistente termina em `FAILED` com a mensagem da tool | T6 |
+| 36 | Mesmo pedido, mesma pausa (determinismo) | T7 |
+
+Os 11 pares de `exemplos/wire/` são o contrato exato: 01 a 06 e 11 são MCP; 07 a 10 são A2A.
+
+## Arquivos que não podem mudar
+
+SHA-256 do estado atual do starter (idêntico ao `upstream/main` em 2026-12-02). A T8 transforma isto em teste.
+
+```text
+3eea3712ec8a8ba42c90ed5bf3092e64020775e71e96f2a44f55e3a89d68eb08  dados/politica-de-uso.md
+1758ee5a94a3221289d27b2ce8dc5f3fff0ba70251febc8b7aefe2bf2f921236  dados/reservas.json
+9d10747ccafbc96c9dec2e7d31869b5d3dcd27d330ca61df9d90320b03b14c58  dados/salas.json
+ccd6dd0727a179c71b1f4def751fec20a47d1fe92693ccb78bf2f06a7227bde1  validador/README.md
+aa5380d0c29ad577b61bc57c1ba6cbeb939e898205b30efb08db6eb585ee03c9  validador/validar.py
+b194d5be8ede0f10d0c2a92aa8a2cd073042afd9736ea270cb3f4f45e4e1f79a  exemplos/wire/01-tools-list.json
+fcd5733d44f174ddb467d323b315adbbdbb22c24b032f358591c2b72399853d9  exemplos/wire/02-tools-call-livre.json
+0e130459af5864d2a4bdb6f6a717f9a81c3893a5c76d896c25e08be4d727cb90  exemplos/wire/03-tools-call-conflito-input-required.json
+9ef8b5131ae8c0de4aeda2bb8a53d69d60f84bd2c40e95ccab126cfe0ba09efc  exemplos/wire/04-tools-call-retry.json
+885663eb5937dac585460a15777d93b929484be9452b274f44a2f4ddb20cb15d  exemplos/wire/05-resources-read-politica.json
+893902eedcfc7878bfa5850bf732dc688973e4202b005410b220b36b8c17303f  exemplos/wire/06-erro-32021-sem-elicitation.json
+4ebecdb1d78777fff477ebb712eb5309b7f58f4ca9ded750c3e575a8336ebde2  exemplos/wire/07-a2a-agent-card.json
+461be9c8f727620e19be864e94747f6733b99fdb7b4577ca012d72ded8215b2e  exemplos/wire/08-a2a-send-message.json
+17af483d5d3e3abe64896f036acf31f9292fd4725a08c2cb4e16da730f205fed  exemplos/wire/09-a2a-get-task-input-required.json
+9aa25d8c4a00a03c66416bdc9faca622cee4a86d61c3845bde77bd01c6720bb0  exemplos/wire/10-a2a-send-message-continuacao.json
+63d60f668758edc32cf768ace0c4bf3256a6b7a8945c4f63c4cb706fbd97f0b9  exemplos/wire/11-tools-call-retry-recusa.json
+```
+
+## Segurança e entrega
+
+- O repositório é público: nenhuma chave versionada. `.env` fica fora do Git; `.env.example` lista só os nomes. O README nunca traz o valor de `REQUEST_STATE_SECRET`, só como gerá-lo.
+- Antes de cada push, conferir que o valor de `REQUEST_STATE_SECRET` do `.env` não aparece em nenhum commit.
+- Push e merge só quando o dono do repositório pedir.
+
+## Decisões em aberto
+
+- Linguagem do servidor e do agente, e biblioteca A2A: decididas na T1 e registradas aqui.
+- Onde as Tasks do agente ficam (memória do processo ou disco) e por quanto tempo: decidido na T7. O enunciado só exige que o `requestState` do servidor sobreviva a um restart.
