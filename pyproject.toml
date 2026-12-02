@@ -7,10 +7,12 @@ dependencies = [
     "mcp==2.3.0",
     "uvicorn==0.55.0",
     "httpx==0.29.0",
+    "a2a-sdk[http-server]==1.4.0",
 ]
 
 [project.scripts]
 servidor-mcp = "servidor_mcp.main:main"
+agente = "agente_salas.servidor_a2a:main"
 agente-cli = "agente_salas.cli:main"
 
 [build-system]

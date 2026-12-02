@@ -172,6 +172,26 @@ Só o cliente MCP, sem A2A (T6 e T7).
 - **Trace:** `traceparent` com trace-id zerado é descartado como o malformado (regra do W3C); as flags recebidas (`00` ou `01`) são mantidas no filho.
 - **Concorrência:** o cache de tools tem um `threading.Lock`, então várias Tasks em `asyncio.to_thread` descobrem uma vez só (testado com 16 threads e 30 chamadas). O `httpx.Client` e os ids aleatórios são seguros entre threads.
 
+## Estado do agente (T6)
+
+O agente como servidor A2A v1.0, no caminho sem pausa. O `input_required` é da T7.
+
+- **Estrutura:** `agente/agente_salas/servidor_a2a.py` (card, `ExecutorDeReservas`, middleware de versão, `main`). Reusa o `ClienteMcp` da T5, um por processo, chamado com `asyncio.to_thread`. Não importa nada de `servidor_mcp` nem SDK de LLM. Testes em `tests/test_agente_a2a.py`, contra o servidor MCP real (fixture `servidor` e helper `subir` em `tests/conftest.py`).
+- **Rodar:** `REQUEST_STATE_SECRET=<segredo> uv run servidor-mcp` e, em outro terminal, `uv run agente`. Variáveis: `AGENTE_PORTA` (padrão 7300, de 1 a 65535, senão sai com mensagem clara), `MCP_URL` (padrão `http://127.0.0.1:7301/mcp`). Host `127.0.0.1`, endpoint `/a2a`, card em `/.well-known/agent-card.json`. Dependência nova: `a2a-sdk[http-server]==1.4.0`.
+- **Pedido:** `reservar sala=<id> inicio=<iso8601> fim=<iso8601> responsavel=<nome>`; `responsavel` pode ter espaços, `sala`, `inicio` e `fim` não. O agente confere só essa forma. Fora dela a Task termina em `TASK_STATE_FAILED` com `Pedido fora do formato. Use: <formato>` e nada é enviado ao MCP. Id de sala, datas, janela, duração e conflito são do servidor MCP: valores estranhos passam intactos e voltam como `isError`.
+- **Fluxo:** a primeira mensagem enfileira a Task (`SUBMITTED`), depois `WORKING`; lê a versão da política, chama `reservar_sala` e passa o resultado por `interpretar`, o único ponto que decide o estado final (a T7 acrescenta ali o ramo `input_required`).
+  - Sucesso: artifact `reserva` com o JSON `{reserva, sala, inicio, fim, responsavel, politica}` (`politica` é a versão lida do resource, não fixa) e `COMPLETED`.
+  - `isError: true`: `FAILED`, com a mensagem exata da tool (`texto_do_resultado`) em `status.message`. O SDK 1.4.0 não copia a mensagem do estado final para `history` (só a do estado anterior); `status.message` é onde o validador (35) lê. Para a mensagem também ficar no histórico, o agente (`falhar`) publica a mesma mensagem num `WORKING` antes do `FAILED`: `history` fica `[usuário, agente]` e `status.message` continua igual.
+  - `ErroMcp` (servidor fora do ar, JSON-RPC error, resposta malformada): `FAILED` com `Falha ao falar com o servidor MCP: <erro>`, sem traceback. Resposta sem `structuredContent` esperado: `FAILED` com mensagem própria.
+  - Conflito (`input_required`): provisório, `FAILED` com `Sala ocupada: a escolha de alternativa ainda não é suportada.` (marcado com `shortcut:` no código).
+- **traceparent:** o header do cliente A2A (`context.call_context.state["headers"]`) vai como `traceparent=` em todos os requests MCP da Task; sem header, o campo não vai.
+- **Middleware `VersaoPadrao`:** o validador não envia `A2A-Version` e o SDK trataria a ausência como 0.3 (`-32009`); o middleware acrescenta `1.0` quando falta.
+- **Erros inesperados:** exceção dentro do executor vira Task `FAILED` com `Erro interno do agente.` (o detalhe vai para o log do agente, nunca ao cliente). Erro de transporte ou resposta malformada do MCP (`ErroMcp` sem código) vira `Servidor MCP indisponível ou com resposta inválida.`, sem a URL interna. Erro JSON-RPC do MCP mantém o código e a mensagem.
+- **Pedido:** tudo depois de `responsavel=` é o nome (texto extra é absorvido); a ordem dos campos é fixa.
+- **GetTask:** devolve a Task em `result` (id, contextId, estado, artifacts, history). O SDK recusa `SendMessage` em Task terminal (`-32004`) e em `taskId` inexistente (erro `-32001`); ambos testados.
+- **Prova de SUBMITTED e WORKING:** o teste usa um `InMemoryTaskStore` que registra cada estado salvo: `SUBMITTED`, `WORKING`, `COMPLETED`.
+- **Mapa do validador:** 21 (card), 22 (interface JSONRPC 1.0), 23 (skill), 24 (sala livre conclui), 25 (artifact `reserva` com política), 26 (`GetTask`), 31 (Task terminal recusa `SendMessage`), 35 (sala inexistente em FAILED com a mensagem da tool). 27 a 30, 32 a 34 e 36 dependem da pausa (T7).
+
 ## Decisões em aberto
 
 - Onde as Tasks do agente ficam (memória do processo ou disco) e por quanto tempo: decidido na T7. O enunciado só exige que o `requestState` do servidor sobreviva a um restart. Com `InMemoryTaskStore`, as Tasks se perdem no restart do agente; o validador não cobra isso.
