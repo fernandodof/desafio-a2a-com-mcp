@@ -13,6 +13,10 @@ class ErroDeRegra(Exception):
     """Erro de execução previsto; a mensagem vai ao cliente como está."""
 
 
+class ConflitoDeHorario(ErroDeRegra):
+    """A sala pedida já está reservada no intervalo."""
+
+
 def versao_da_politica(texto: str) -> str:
     achado = re.match(r"\s*versao:\s*(\S+)", texto)
     return achado.group(1) if achado else "desconhecida"
@@ -68,8 +72,7 @@ class Agenda:
         with self.trava:
             ini, fi = validar(self.salas, sala, inicio, fim)
             if self.conflitos(sala, ini, fi):
-                # shortcut: conflito vira erro simples, a T4 troca por input_required com alternativas.
-                raise ErroDeRegra(f"Conflito de horario: a sala {sala} ja esta reservada nesse intervalo")
+                raise ConflitoDeHorario(f"Conflito de horario: a sala {sala} ja esta reservada nesse intervalo")
             numero = max((int(r["id"][4:]) for r in self.reservas), default=0) + 1
             reserva = {"id": f"res-{numero:04d}", "sala": sala, "inicio": inicio, "fim": fim, "responsavel": responsavel}
             self.reservas.append(reserva)
