@@ -1,73 +1,19 @@
 """Cliente MCP do agente contra o servidor real (uvicorn numa thread), sem mocks."""
 
-import io
 import json
-import socket
-import threading
 from concurrent.futures import ThreadPoolExecutor
-import time
-from types import SimpleNamespace
 
 import httpx
 import pytest
-import uvicorn
 from conftest import SEGREDO
 
 from agente_salas.cli import main
 from agente_salas.cliente_mcp import ClienteMcp, ErroMcp, ToolInexistente, pedido_de_entrada, texto_do_resultado
-from servidor_mcp.app import criar_servidor
-from servidor_mcp.registro import RegistroDeRequests
 
 TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
 TP = f"00-{TRACE}-00f067aa0ba902b7-01"
 H = lambda hora: f"2026-11-10T{hora}:00-03:00"  # noqa: E731
 PEDIDO = {"sala": "sala-garagem", "inicio": H("09:00"), "fim": H("10:00"), "responsavel": "Marty"}
-
-
-class Gravador:
-    """ASGI que guarda headers e corpo de cada POST antes de passar ao servidor."""
-
-    def __init__(self, app, recebidos):
-        self.app, self.recebidos = app, recebidos
-
-    async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["method"] != "POST":
-            return await self.app(scope, receive, send)
-        corpo = b""
-        while True:
-            m = await receive()
-            corpo += m.get("body", b"")
-            if not m.get("more_body"):
-                break
-        self.recebidos.append(SimpleNamespace(
-            headers={k.decode().lower(): v.decode() for k, v in scope["headers"]}, corpo=json.loads(corpo)))
-        entregue = False
-
-        async def repetir():
-            nonlocal entregue
-            if entregue:
-                return await receive()
-            entregue = True
-            return {"type": "http.request", "body": corpo, "more_body": False}
-
-        await self.app(scope, repetir, send)
-
-
-@pytest.fixture
-def servidor():
-    log, recebidos = io.StringIO(), []
-    app = Gravador(RegistroDeRequests(criar_servidor(SEGREDO).streamable_http_app(), saida=log), recebidos)
-    sock = socket.socket()
-    sock.bind(("127.0.0.1", 0))
-    uv = uvicorn.Server(uvicorn.Config(app, log_level="warning"))
-    thread = threading.Thread(target=uv.run, kwargs={"sockets": [sock]})
-    thread.start()
-    while not uv.started:
-        time.sleep(0.01)
-    yield SimpleNamespace(url=f"http://127.0.0.1:{sock.getsockname()[1]}/mcp", log=log, recebidos=recebidos)
-    uv.should_exit = True
-    thread.join()
-    sock.close()
 
 
 def metodos(servidor):
