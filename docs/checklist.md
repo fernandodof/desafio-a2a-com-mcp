@@ -1,6 +1,6 @@
 # Checklist de entrega
 
-Critérios de aceite do enunciado (`docs/enunciado.md`), cada um com a evidência. "validador N" é a verificação N do `validador/validar.py` (36 de 36 em processos recém-iniciados); "passo N" é o passo N do fluxo do avaliador, abaixo; os testes estão em `tests/` (`uv run pytest`). O que depende do clone do fork na `main` fica `[ ]`, com a nota "após o merge", para o dono conferir. `tests/test_entrega.py` falha se sobrar um `[ ]` sem essa nota.
+Critérios de aceite do enunciado (`docs/enunciado.md`), cada um com a evidência. "validador N" é a verificação N do `validador/validar.py` (36 de 36 em processos recém-iniciados); "passo N" é o passo N do fluxo do avaliador, abaixo; os testes estão em `tests/` (`uv run pytest`). O clone do fork na `main` foi conferido depois do merge (seção "Depois do merge"). `tests/test_entrega.py` falha se sobrar um `[ ]` sem a nota "após o merge".
 
 ## Critérios de aceite
 
@@ -57,7 +57,7 @@ Critérios de aceite do enunciado (`docs/enunciado.md`), cada um com a evidênci
 - [x] `python3 validador/validar.py` passa nas 36 verificações, com os dois processos recém-iniciados, e termina com código de saída 0 — cópia limpa seguindo o README: 36 PASS, código de saída 0
 - [x] `dados/`, `validador/` e `exemplos/` não foram alterados — `tests/test_entrega.py` (SHA-256 e lista de arquivos); `git diff --quiet upstream/main -- dados validador exemplos` vazio
 - [x] O agente é determinístico: o mesmo pedido, enviado duas vezes, produz o mesmo resultado, e não há dependência de SDK de provedor de LLM no `package.json` ou no `pyproject.toml` — validador 36; `tests/test_entrega.py` (nenhum SDK de LLM em `pyproject.toml`, `uv.lock` nem imports)
-- [ ] O README tem as quatro seções exigidas, e os comandos funcionam a partir de um clone limpo — verificado numa cópia limpa do repositório (sem `.env`, `.venv` nem arquivos não versionados), `uv sync`, subida e validador conforme o README; o clone do fork na `main` é conferido pelo dono após o merge
+- [x] O README tem as quatro seções exigidas, e os comandos funcionam a partir de um clone limpo — verificado numa cópia limpa e depois num `git clone` do fork na `main` (`ae99cba`): `uv sync`, subida dos dois processos e validador conforme o README, 36 de 36
 
 ## Fluxo do avaliador
 
@@ -65,7 +65,7 @@ Feito à mão (curl/httpx) contra processos novos, em cópia do repositório sem
 
 | # | Passo | Resultado |
 |---|---|---|
-| 1 | Clonar o fork em pasta limpa e seguir só o README | cópia limpa (`git ls-files -co --exclude-standard`), `uv sync` e comandos do README: OK. O clone do fork fica para o dono, após o merge |
+| 1 | Clonar o fork em pasta limpa e seguir só o README | cópia limpa (`git ls-files -co --exclude-standard`) e `git clone` do fork na `main` (`ae99cba`): `uv sync` e comandos do README, OK |
 | 2 | Subir servidor MCP e agente, stderr do servidor visível | OK: `uv run servidor-mcp` (com segredo temporário) e `uv run agente` |
 | 3 | `curl .../.well-known/agent-card.json` contra `exemplos/wire/07-a2a-agent-card.json` | OK: interface `JSONRPC`, `protocolVersion` `1.0`, URL terminada em `/a2a`, skill `reservar-sala` |
 | 4 | Validador | OK: 36 de 36, código de saída 0 (saída no README) |
@@ -81,5 +81,5 @@ Feito à mão (curl/httpx) contra processos novos, em cópia do repositório sem
 
 ## Depois do merge (dono do repositório)
 
-- [ ] Clonar o fork na `main` em uma pasta limpa, seguir só o README e rodar o validador (36 de 36) — conferido pelo dono após o merge
-- [ ] Repetir `git diff --quiet upstream/main -- dados validador exemplos` na `main` do fork — conferido pelo dono após o merge
+- [x] Clonar o fork na `main` em uma pasta limpa, seguir só o README e rodar o validador (36 de 36) — `git clone` de `ae99cba`: `uv sync`, 223 testes, servidor MCP e agente subidos, card 200, validador 36 PASS com saída 0, trace-id impresso presente em 8 linhas do stderr do servidor
+- [x] Repetir `git diff --quiet upstream/main -- dados validador exemplos` na `main` do fork — vazio no clone de `ae99cba`
