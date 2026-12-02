@@ -22,6 +22,8 @@ packages = ["servidor-mcp/servidor_mcp"]
 [dependency-groups]
 dev = [
     "pytest==9.2.0",
+    "jsonschema==4.26.0",
+    "starlette==1.10.0",
 ]
 
 [tool.pytest.ini_options]

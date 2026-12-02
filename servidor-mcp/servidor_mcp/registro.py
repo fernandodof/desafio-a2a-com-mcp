@@ -8,6 +8,14 @@ import json
 import sys
 
 META_TRACEPARENT = "traceparent"
+LIMITE_DO_CAMPO = 200
+LIMITE_DO_CORPO = 4 * 1024 * 1024
+
+
+def limpar(valor) -> str:
+    """Texto seguro para uma linha de log: sem quebra de linha e com tamanho limitado."""
+    texto = "".join(c if c.isprintable() else "?" for c in str(valor))
+    return texto[:LIMITE_DO_CAMPO] + ("..." if len(texto) > LIMITE_DO_CAMPO else "")
 
 
 def descrever(corpo: bytes) -> str:
@@ -21,10 +29,12 @@ def descrever(corpo: bytes) -> str:
     params = mensagem.get("params")
     meta = params.get("_meta") if isinstance(params, dict) else None
     traceparent = meta.get(META_TRACEPARENT) if isinstance(meta, dict) else None
+    if not isinstance(traceparent, str) or not traceparent:
+        traceparent = "-"
     return (
-        f"metodo={mensagem.get('method', '?')} "
-        f"id={json.dumps(mensagem.get('id'))} "
-        f"traceparent={traceparent or '-'}"
+        f"metodo={limpar(mensagem.get('method', '?'))} "
+        f"id={limpar(json.dumps(mensagem.get('id')))} "
+        f"traceparent={limpar(traceparent)}"
     )
 
 
@@ -40,7 +50,13 @@ class RegistroDeRequests:
         corpo = b""
         while True:
             mensagem = await receive()
+            if mensagem["type"] == "http.disconnect":
+                return  # o cliente saiu no meio do corpo: não há o que atender
             corpo += mensagem.get("body", b"")
+            if len(corpo) > LIMITE_DO_CORPO:
+                await send({"type": "http.response.start", "status": 413, "headers": []})
+                await send({"type": "http.response.body", "body": b""})
+                return
             if not mensagem.get("more_body"):
                 break
         print(f"[mcp] {descrever(corpo)}", file=self.saida, flush=True)

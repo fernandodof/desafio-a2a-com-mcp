@@ -127,7 +127,9 @@ Spike com código descartável, fora do commit: um servidor MCP e um agente A2A 
 - O log do stderr é um middleware ASGI (`registro.py`), fora do SDK, para registrar também os requests que o SDK recusa antes de um handler. Formato: `[mcp] metodo=<m> id=<id> traceparent=<valor ou ->`.
 - `consultar_disponibilidade` e `reservar_sala` estão declaradas (para o `tools/list`) e levantam `NotImplementedError` até a T3.
 - Validador contra o servidor da T2: as verificações 1 a 8 passam; 9 a 20 falham, como esperado.
-- Nos testes, o cliente usa `base_url="http://127.0.0.1:7301"`: o SDK recusa outros valores de `Host` (proteção contra DNS rebinding).
+- O log limpa o que vem do cliente: caracteres de controle viram `?`, cada campo é limitado a 200 caracteres e `traceparent` que não é texto vira `-`. Assim um request não forja linhas de log. Corpo acima de 4 MiB recebe 413, e cliente que desconecta no meio do corpo não chega ao SDK.
+- O servidor escuta só em `127.0.0.1`. O SDK recusa valores de `Host` que não sejam `127.0.0.1` ou `localhost` (proteção contra DNS rebinding, `421`); `localhost:7301` é aceito. Nos testes, o cliente usa `base_url="http://127.0.0.1:7301"`.
+- `MCP_PORTA` é validada (1 a 65535) e uma porta inválida para com mensagem clara. `DIR_DADOS` aponta para a pasta `dados/` quando o pacote é instalado fora do modo editável, em que a raiz do repositório não é achada; com `uv run` não é preciso.
 
 ## Decisões em aberto
 

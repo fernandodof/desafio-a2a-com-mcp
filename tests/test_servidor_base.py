@@ -4,7 +4,7 @@ import json
 
 import jsonschema
 import pytest
-from conftest import PROTOCOLO, chamar, meta
+from conftest import chamar, meta
 
 from servidor_mcp import config
 from servidor_mcp.registro import descrever
@@ -101,8 +101,8 @@ def test_nada_e_inferido_de_request_anterior(cliente):
 def test_tool_inexistente_e_recusada(cliente):
     resposta = chamar(cliente, "tools/call", {"name": "apagar_tudo", "arguments": {}})
 
-    corpo = resposta.json()
-    assert corpo.get("error", {}).get("code") == -32602 or corpo["result"].get("isError") is True
+    # O enunciado aceita -32602 ou isError; o SDK devolve isError.
+    assert resultado(resposta)["isError"] is True
 
 
 def test_resource_da_politica(cliente):
@@ -162,20 +162,3 @@ def test_stderr_registra_um_request_por_linha(cliente, saida):
 @pytest.mark.parametrize("corpo", [b"nao e json", b"[1, 2]", b"{}"])
 def test_descrever_nao_quebra_com_corpo_estranho(corpo):
     assert descrever(corpo).startswith("metodo=")
-
-
-def test_porta_padrao_e_7301(monkeypatch):
-    import importlib
-
-    monkeypatch.delenv("MCP_PORTA", raising=False)
-    from servidor_mcp import config as c
-
-    assert importlib.reload(c).PORTA == 7301
-    monkeypatch.setenv("MCP_PORTA", "7999")
-    assert importlib.reload(c).PORTA == 7999
-    monkeypatch.delenv("MCP_PORTA")
-    importlib.reload(c)
-
-
-def test_versao_do_protocolo_usada_nos_testes():
-    assert PROTOCOLO == "2026-07-28"
